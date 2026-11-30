@@ -1404,8 +1404,8 @@ canvas { width: 100%; height: 100%; display: block; }
 
             <div id="endOfMonthBlock" style="display:none; flex-grow:1; flex-direction:column; justify-content:center;">
                 <div class="roadmap-status inline" style="border-color: var(--accent); background: rgba(79,140,255,.10); border-radius:12px; margin:0; text-align:center;">
-                    <strong class="blue" style="font-size:16px;">📅 Fine del Mese!</strong><br><br>
-                    Hai controllato la cedola a destra?<br><br>
+                    <strong class="blue" style="font-size:16px;">📅 Nuovo mese!</strong><br><br>
+                    Hai controllato la cedola del mese scorso a destra?<br><br>
                     <button class="primary" style="width:100%; font-size:13px; padding:10px;" onclick="unlockOperations()">Fatto! Sblocca operazioni</button>
                 </div>
             </div>
@@ -2552,15 +2552,21 @@ function calculateProject(project) {
     const currentMonth = now.getMonth();
     const currentYear = now.getFullYear();
     let previousMonthResult = 0;
+    let twoMonthsAgoResult = 0;
+    const startThisMonth = new Date(currentYear, currentMonth, 1).getTime();
+    const startLastMonth = new Date(currentYear, currentMonth - 1, 1).getTime();
     
     history.forEach(item => {
         const d = new Date(item.date);
         if (d.getFullYear() < currentYear || (d.getFullYear() === currentYear && d.getMonth() < currentMonth)) {
             previousMonthResult = item.resultAfter;
         }
+        if (d.getTime() < startLastMonth) twoMonthsAgoResult = item.resultAfter;
     });
     
     const profitThisMonth = result - previousMonthResult;
+    // Mese appena chiuso: serve il 1° del mese, quando l'app ricorda di controllare la cedola
+    const profitLastMonth = previousMonthResult - twoMonthsAgoResult;
 
     // Tappa precedente chiusa sotto il suo traguardo: meglio restare al suo ritmo
     let stageBehind = null;
@@ -2576,7 +2582,7 @@ function calculateProject(project) {
         balance, deposits, withdrawals, result, realizedResult, percentage, capitalBase,
         goal, goalProgress, goalRemaining, totalDays, elapsedDays, daysRemaining, 
         dailyNeeded, weeklyNeeded, monthlyNeeded, expectedToday, roadmapDifference, 
-        daysDifference, history, profitThisMonth, deadlinePassed,
+        daysDifference, history, profitThisMonth, profitLastMonth, previousMonthResult, deadlinePassed,
         transferIn, realDeposits: deposits - transferIn,
         stagePlan, currentStage, stageBehind
     };
@@ -2799,10 +2805,13 @@ window.unlockOperations = function() {
 
 // Cedola del mese: una % dell'utile di questo mese, mai più del risultato totale del progetto.
 // Bloccata se il progetto è in perdita, zero se questo mese non c'è utile.
-function calculateCedola(stats, percentPct) {
-    const base = Math.min(stats.profitThisMonth, stats.result);
-    if (stats.result <= 0) return { state: "blocked", base, amount: 0, toRecover: Math.abs(stats.result) };
-    if (stats.profitThisMonth <= 0) return { state: "noprofit", base, amount: 0, toRecover: 0 };
+// Il 1° del mese (lastMonth = true) conta il mese appena chiuso.
+function calculateCedola(stats, percentPct, lastMonth) {
+    const profit = lastMonth ? stats.profitLastMonth : stats.profitThisMonth;
+    const total = lastMonth ? stats.previousMonthResult : stats.result;
+    const base = Math.min(profit, total);
+    if (total <= 0) return { state: "blocked", base, amount: 0, toRecover: Math.abs(total) };
+    if (profit <= 0) return { state: "noprofit", base, amount: 0, toRecover: 0 };
     return { state: "ok", base, amount: base * percentPct / 100, toRecover: 0 };
 }
 
@@ -2816,7 +2825,9 @@ window.updateSalaryDisplay = function() {
     if (!project) return;
     const stats = calculateProject(project);
     
-    const cedola = calculateCedola(stats, Number(select.value));
+    const lastMonth = new Date().getDate() === 1;
+    const monthLabel = lastMonth ? "del mese scorso" : "di questo mese";
+    const cedola = calculateCedola(stats, Number(select.value), lastMonth);
     cedolaBaseValue = cedola.base;
     
     if (cedola.state === "blocked") {
@@ -2832,7 +2843,7 @@ window.updateSalaryDisplay = function() {
         salaryStatus.innerHTML = `
             <div class="roadmap-status behind" style="border-color: var(--red); background: rgba(239,68,68,.10); border-radius:12px; margin:0;">
                 <strong class="red">🔴 Nessun utile mensile</strong><br><br>
-                In questo mese solare non hai ancora generato profitto.
+                ${lastMonth ? "Il mese scorso non hai generato profitto." : "In questo mese solare non hai ancora generato profitto."}
             </div>
         `;
     } else {
@@ -2840,7 +2851,7 @@ window.updateSalaryDisplay = function() {
         salaryStatus.innerHTML = `
             <div class="roadmap-status inline" style="border-color: var(--green); background: rgba(34,197,94,.10); border-radius:12px; margin:0;">
                 <strong class="green">🟢 In utile</strong><br><br>
-                Profitto di questo mese: <strong>${euro(stats.profitThisMonth)}</strong><br>
+                Profitto ${monthLabel}: <strong>${euro(lastMonth ? stats.profitLastMonth : stats.profitThisMonth)}</strong><br>
                 Cedola maturata:<br>
                 <strong class="green" style="font-size:24px; display:block; margin-top:8px;">${euro(stipendio)}</strong>
             </div>
@@ -4933,7 +4944,7 @@ function renderProjectDetail() {
     renderRiskSection(project, stats);
 
     const today = new Date();
-    const isEndOfMonth = (new Date(today.getFullYear(), today.getMonth() + 1, 0).getDate() === today.getDate());
+    const isEndOfMonth = today.getDate() === 1; // promemoria cedola: il 1° del mese, sul mese appena chiuso
     const storageKey = `sblocco_${today.getFullYear()}_${today.getMonth()}`;
     const isUnlockedInStorage = localStorage.getItem(storageKey) === "true";
 
