@@ -18,7 +18,7 @@ const EXPORTS = [
     "calculateStagePlan", "stageExpected", "autoStages", "parseCSV", "betfairColumns", "parseBetfairDetails", "itDate", "itNumber", "parseMovimentiChiusi", "getStrategies", "betfairStrategyName", "betSituation", "applyMovementEdit", "parseCalcExpression", "previewMovementEdit",
     "chartPresetRange", "clampChartRange", "zoomChartRange", "chartRangeFromDates",
     "sortActiveProjects", "moveProjectInList", "addManualEntry", "removeManualEntry", "fixManualTotal", "normalizeManualLog",
-    "dailyReflection", "reflectionStatus", "REFLECTIONS"
+    "dailyReflection", "reflectionStatus", "REFLECTIONS", "monthlyCashflow"
 ];
 
 function fakeElement() {

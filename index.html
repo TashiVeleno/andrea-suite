@@ -522,6 +522,16 @@ h2 {
     color: white;
 }
 
+.cashflow-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 12px; }
+.cashflow-filters label { font-size: 12px; color: var(--muted); }
+.cashflow-filters select { width: 100%; margin: 4px 0 0; font-size: 14px; padding: 9px; }
+.cashflow-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.cashflow-table th { text-align: right; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--border); }
+.cashflow-table td { text-align: right; padding: 8px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.cashflow-table th:first-child, .cashflow-table td:first-child { text-align: left; }
+.cashflow-table tfoot td { font-weight: 700; border-bottom: none; border-top: 2px solid var(--border); }
+.cashflow-table .zero { color: var(--muted); }
+
 .icon-btn {
     padding: 8px 14px;
     font-size: 18px;
@@ -984,6 +994,27 @@ canvas { width: 100%; height: 100%; display: block; }
     </div>
 </div>
 
+<!-- MODALE DEPOSITI E PRELIEVI MESE PER MESE -->
+<div class="modal-overlay" id="cashflowModal" onclick="closeCashflowModalOnOverlay(event)">
+    <div class="modal-content" style="max-width: 560px;">
+        <div class="modal-header">
+            <h3>🫰 Depositi e prelievi</h3>
+            <button class="modal-close-btn" onclick="closeCashflowModal()">✕</button>
+        </div>
+        <div class="cashflow-filters">
+            <div>
+                <label for="cashflowYear">Anno</label>
+                <select id="cashflowYear" class="field-select" onchange="renderCashflow()"></select>
+            </div>
+            <div>
+                <label for="cashflowMonth">Mese</label>
+                <select id="cashflowMonth" class="field-select" onchange="renderCashflow()"></select>
+            </div>
+        </div>
+        <div id="cashflowTable"></div>
+    </div>
+</div>
+
 <!-- MODALE STATISTICHE AVANZATE -->
 <div class="modal-overlay" id="statsModal" onclick="closeStatsModalOnOverlay(event)">
     <div class="modal-content" style="max-width: 650px;">
@@ -1338,6 +1369,7 @@ canvas { width: 100%; height: 100%; display: block; }
         <div class="header-back">
             <button class="secondary icon-btn" onclick="goToPage('main-dashboard')" title="Indietro">←</button>
             <button class="secondary icon-btn" onclick="openStatsModal()" title="Statistiche">📊</button>
+            <button class="secondary icon-btn" onclick="openCashflowModal()" title="Depositi e prelievi mese per mese">🫰</button>
             <button class="secondary icon-btn" onclick="exportProjectToCSV()" title="Esporta in Excel (CSV)">📗</button>
             <button class="secondary icon-btn" onclick="openRulesModal()" title="Regole e soglie">⚙️</button>
             <button class="danger icon-btn" id="btnCloseProjectHeader" onclick="openCloseProjectModal()" title="Concludi Progetto">⏻</button>
@@ -1890,6 +1922,70 @@ function openStatsModal() {
     popolaStatisticheProgetto(project);
     document.getElementById("statsModal").classList.add("active");
 }
+const CASHFLOW_MONTHS = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
+
+// Depositi e prelievi del progetto raggruppati per mese ("AAAA-MM"), dal più recente.
+// I depositi trasferiti da un altro progetto non sono soldi nuovi: restano fuori, come nella Tasca Netta.
+function monthlyCashflow(project) {
+    const byMonth = {};
+    (project.movements || []).forEach(m => {
+        const key = String(m.date || "").slice(0, 7);
+        if (!/^\d{4}-\d{2}$/.test(key)) return;
+        let dep = 0, wit = 0;
+        if (m.type === "deposit" && !m.transfer) dep = Number(m.amount) || 0;
+        else if (m.type === "withdraw") wit = Number(m.amount) || 0;
+        else if (m.type === "day") { dep = Number(m.deposit) || 0; wit = Number(m.withdraw) || 0; }
+        if (!dep && !wit) return;
+        const row = byMonth[key] || (byMonth[key] = { month: key, deposits: 0, withdrawals: 0 });
+        row.deposits += dep;
+        row.withdrawals += wit;
+    });
+    return Object.values(byMonth)
+        .map(r => ({ ...r, deposits: rl2(r.deposits), withdrawals: rl2(r.withdrawals), net: rl2(r.withdrawals - r.deposits) }))
+        .sort((a, b) => b.month.localeCompare(a.month));
+}
+
+function openCashflowModal() {
+    const project = getProject(currentProjectId);
+    if (!project) return;
+    const years = [...new Set(monthlyCashflow(project).map(r => r.month.slice(0, 4)))];
+    const yearSel = document.getElementById("cashflowYear");
+    const thisYear = String(getToday().getFullYear());
+    yearSel.innerHTML = `<option value="">Tutti</option>` + years.map(y => `<option value="${y}">${y}</option>`).join("");
+    yearSel.value = years.includes(thisYear) ? thisYear : "";
+    const monthSel = document.getElementById("cashflowMonth");
+    monthSel.innerHTML = `<option value="">Tutti</option>` + CASHFLOW_MONTHS.map((n, i) => `<option value="${String(i + 1).padStart(2, "0")}">${n}</option>`).join("");
+    monthSel.value = "";
+    renderCashflow();
+    document.getElementById("cashflowModal").classList.add("active");
+}
+
+function renderCashflow() {
+    const project = getProject(currentProjectId);
+    const box = document.getElementById("cashflowTable");
+    if (!project || !box) return;
+    const year = document.getElementById("cashflowYear").value;
+    const month = document.getElementById("cashflowMonth").value;
+    const rows = monthlyCashflow(project).filter(r => (!year || r.month.slice(0, 4) === year) && (!month || r.month.slice(5) === month));
+    if (!rows.length) {
+        box.innerHTML = `<div class="small" style="padding:12px 0;">Nessun deposito o prelievo in questo periodo.</div>`;
+        return;
+    }
+    const cell = (v, cls) => v ? `<td class="${cls}">${euro(v)}</td>` : `<td class="zero">–</td>`;
+    const tot = rows.reduce((t, r) => ({ deposits: t.deposits + r.deposits, withdrawals: t.withdrawals + r.withdrawals }), { deposits: 0, withdrawals: 0 });
+    const net = rl2(tot.withdrawals - tot.deposits);
+    const netCell = v => `<td class="${v > 0 ? "green" : v < 0 ? "red" : "zero"}">${v > 0 ? "+" : v < 0 ? "-" : ""}${euro(Math.abs(v))}</td>`;
+    box.innerHTML = `<table class="cashflow-table">
+        <thead><tr><th>Mese</th><th>📥 Depositi</th><th>📤 Prelievi</th><th>Netto</th></tr></thead>
+        <tbody>${rows.map(r => `<tr><td>${CASHFLOW_MONTHS[Number(r.month.slice(5)) - 1]} ${r.month.slice(0, 4)}</td>${cell(r.deposits, "red")}${cell(r.withdrawals, "green")}${netCell(r.net)}</tr>`).join("")}</tbody>
+        ${rows.length > 1 ? `<tfoot><tr><td>Totale</td>${cell(rl2(tot.deposits), "red")}${cell(rl2(tot.withdrawals), "green")}${netCell(net)}</tr></tfoot>` : ""}
+    </table>
+    <div class="small" style="margin-top:10px;">Netto = prelievi meno depositi. I saldi trasferiti da un altro progetto (🔁) non contano come depositi.</div>`;
+}
+
+function closeCashflowModal() { document.getElementById("cashflowModal").classList.remove("active"); }
+function closeCashflowModalOnOverlay(event) { if (event.target.id === "cashflowModal") closeCashflowModal(); }
+
 function closeStatsModal() { document.getElementById("statsModal").classList.remove("active"); }
 function closeStatsModalOnOverlay(event) { if (event.target.id === "statsModal") closeStatsModal(); }
 
