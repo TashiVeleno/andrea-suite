@@ -24,3 +24,22 @@ test("todayResult: senza resoconto oggi restituisce null", () => {
     ]));
     assert.equal(app.todayResult(s), null);
 });
+
+test("defaultDayBalance: il resoconto nuovo parte dal saldo dell'ultimo resoconto", () => {
+    assert.equal(app.defaultDayBalance(project([
+        { id: 1, type: "deposit", amount: 500, date: "2026-10-01T09:00:00" },
+        { id: 2, type: "day", balance: 512.345, deposit: 0, withdraw: 0, date: "2026-10-14T20:00:00" }
+    ])), 512.35);
+});
+
+test("defaultDayBalance: conta depositi e prelievi fatti dopo l'ultimo resoconto", () => {
+    assert.equal(app.defaultDayBalance(project([
+        { id: 1, type: "deposit", amount: 500, date: "2026-10-01T09:00:00" },
+        { id: 2, type: "day", balance: 530, deposit: 0, withdraw: 0, date: "2026-10-14T20:00:00" },
+        { id: 3, type: "withdraw", amount: 30, date: "2026-10-15T08:00:00" }
+    ])), 500);
+});
+
+test("defaultDayBalance: senza movimenti restituisce null", () => {
+    assert.equal(app.defaultDayBalance(project([])), null);
+});

@@ -2405,6 +2405,13 @@ function editTodayReport() {
     }
 }
 
+// Resoconto nuovo: il saldo parte già da quello dell'ultimo resoconto (di solito ieri), più depositi e meno prelievi fatti dopo
+function defaultDayBalance(project) {
+    const movements = (project && project.movements) || [];
+    if (!movements.length) return null;
+    return Math.round(calculateProject(project).balance * 100) / 100;
+}
+
 function getToday() {
     const date = new Date();
     date.setHours(0,0,0,0);
@@ -4615,7 +4622,17 @@ function showOperationForm(type) {
                     </div>
                     <div>
                         <label>Saldo attuale (€) *</label>
-                        <input id="operationBalance" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Es. 250" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                        <input id="operationBalance" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Es. 250" onfocus="this.select()" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                        <div class="small" id="operationBalanceHint" style="margin-top:2px; font-size:11px;"></div>
+                    </div>
+                    <div class="calc-box" style="margin:0;">
+                        <label>🧮 Aggiungi vincite o perdite al saldo</label>
+                        <div class="calc-row">
+                            <input id="operationCalc" type="text" inputmode="decimal" placeholder="Es. 5 oppure 5+2,5-3" onkeydown="if (event.key === 'Enter') applyMovementCalc(1, 'operation')">
+                            <button class="secondary" title="Vincita: aggiungi al saldo" onclick="applyMovementCalc(1, 'operation')">➕</button>
+                            <button class="secondary" title="Perdita: togli dal saldo" onclick="applyMovementCalc(-1, 'operation')">➖</button>
+                        </div>
+                        <div id="operationCalcLog" class="small calc-log"></div>
                     </div>
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                         <div>
@@ -4637,12 +4654,19 @@ function showOperationForm(type) {
         const now = new Date();
         now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
         document.getElementById("operationDate").value = now.toISOString().slice(0, 16);
+
+        const startBalance = defaultDayBalance(project);
+        if (startBalance !== null) {
+            document.getElementById("operationBalance").value = startBalance;
+            document.getElementById("operationBalanceHint").textContent = "Parte dall'ultimo saldo registrato (" + euro(startBalance) + "): aggiungi vincite e perdite qui sotto.";
+        }
         
         setTimeout(() => { 
-            const balanceInput = document.getElementById("operationBalance");
-            if (balanceInput) {
-                balanceInput.focus();
-                balanceInput.click();
+            // con il saldo già pronto si parte dalla calcolatrice, altrimenti dal saldo
+            const firstInput = document.getElementById(startBalance !== null ? "operationCalc" : "operationBalance");
+            if (firstInput) {
+                firstInput.focus();
+                firstInput.click();
             }
         }, 150);
         return;
@@ -4899,21 +4923,23 @@ function readEditMovementForm(movement) {
 }
 
 // ➕ / ➖ della calcolatrice: somma (o toglie) il conto scritto al saldo del resoconto
-function applyMovementCalc(sign) {
-    const input = document.getElementById("editMovementCalc");
+// form "operation" = resoconto nuovo nella card Operazioni, altrimenti la finestra Modifica resoconto
+function applyMovementCalc(sign, form) {
+    const isNew = form === "operation";
+    const input = document.getElementById(isNew ? "operationCalc" : "editMovementCalc");
     const value = parseCalcExpression(input.value);
     if (isNaN(value) || value === 0) { input.focus(); return; }
-    const balanceInput = document.getElementById("editMovementBalance");
+    const balanceInput = document.getElementById(isNew ? "operationBalance" : "editMovementBalance");
     const before = Number(balanceInput.value) || 0;
     const delta = sign * value;
     const after = Math.round((before + delta) * 100) / 100;
     if (after < 0) { alert("Il saldo non può andare sotto zero."); return; }
     balanceInput.value = after;
-    const log = document.getElementById("editMovementCalcLog");
+    const log = document.getElementById(isNew ? "operationCalcLog" : "editMovementCalcLog");
     log.innerHTML += `<div>${euro(before)} <strong class="${delta > 0 ? "green" : "red"}">${delta > 0 ? "+" : "−"}${euro(Math.abs(delta))}</strong> = <strong>${euro(after)}</strong></div>`;
     input.value = "";
     input.focus();
-    updateMovementPreview();
+    if (!isNew) updateMovementPreview();
 }
 
 // Anteprima dal vivo: come va la giornata e se è il caso di fermarsi, prima di salvare
