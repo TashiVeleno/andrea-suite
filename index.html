@@ -524,7 +524,13 @@ h2 {
 
 .cashflow-filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 12px; }
 .cashflow-filters label { font-size: 12px; color: var(--muted); }
-.cashflow-filters select { width: 100%; margin: 4px 0 0; font-size: 14px; padding: 9px; }
+.cashflow-filters select, .cashflow-filters input { width: 100%; margin: 4px 0 0; font-size: 14px; padding: 9px; }
+.cashflow-filters input { color-scheme: dark; }
+.cashflow-wide { grid-column: 1 / -1; }
+.cashflow-result { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin: 0 0 14px; }
+.cashflow-result .guide-box { padding: 10px 6px; text-align: center; }
+.cashflow-result strong { display: block; font-size: 16px; margin-top: 4px; white-space: nowrap; }
+.cashflow-result .small { font-size: 11px; }
 .cashflow-table { width: 100%; border-collapse: collapse; font-size: 14px; }
 .cashflow-table th { text-align: right; color: var(--muted); font-size: 12px; font-weight: 600; padding: 6px 4px; border-bottom: 1px solid var(--border); }
 .cashflow-table td { text-align: right; padding: 8px 4px; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -1002,15 +1008,35 @@ canvas { width: 100%; height: 100%; display: block; }
             <button class="modal-close-btn" onclick="closeCashflowModal()">✕</button>
         </div>
         <div class="cashflow-filters">
-            <div>
+            <div class="cashflow-wide">
+                <label for="cashflowPeriod">Periodo</label>
+                <select id="cashflowPeriod" class="field-select" onchange="renderCashflow()">
+                    <option value="ym">Per anno e mese</option>
+                    <option value="week">Questa settimana</option>
+                    <option value="lastWeek">Settimana scorsa</option>
+                    <option value="7">Ultimi 7 giorni</option>
+                    <option value="30">Ultimi 30 giorni</option>
+                    <option value="custom">📅 Date a scelta</option>
+                </select>
+            </div>
+            <div class="cashflow-ym">
                 <label for="cashflowYear">Anno</label>
                 <select id="cashflowYear" class="field-select" onchange="renderCashflow()"></select>
             </div>
-            <div>
+            <div class="cashflow-ym">
                 <label for="cashflowMonth">Mese</label>
                 <select id="cashflowMonth" class="field-select" onchange="renderCashflow()"></select>
             </div>
+            <div class="cashflow-custom">
+                <label for="cashflowFrom">Dal</label>
+                <input id="cashflowFrom" type="date" onchange="renderCashflow()">
+            </div>
+            <div class="cashflow-custom">
+                <label for="cashflowTo">Al</label>
+                <input id="cashflowTo" type="date" onchange="renderCashflow()">
+            </div>
         </div>
+        <div id="cashflowResult"></div>
         <div id="cashflowTable"></div>
     </div>
 </div>
@@ -1927,11 +1953,13 @@ const CASHFLOW_MONTHS = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Gi
 
 // Depositi e prelievi del progetto raggruppati per mese ("AAAA-MM"), dal più recente.
 // I depositi trasferiti da un altro progetto non sono soldi nuovi: restano fuori, come nella Tasca Netta.
-function monthlyCashflow(project) {
+// keep (facoltativo) sceglie i giorni da contare, ricevendo la data "AAAA-MM-GG".
+function monthlyCashflow(project, keep) {
     const byMonth = {};
     (project.movements || []).forEach(m => {
         const key = String(m.date || "").slice(0, 7);
         if (!/^\d{4}-\d{2}$/.test(key)) return;
+        if (keep && !keep(String(m.date).slice(0, 10))) return;
         let dep = 0, wit = 0;
         if (m.type === "deposit" && !m.transfer) dep = Number(m.amount) || 0;
         else if (m.type === "withdraw") wit = Number(m.amount) || 0;
@@ -1946,10 +1974,55 @@ function monthlyCashflow(project) {
         .sort((a, b) => b.month.localeCompare(a.month));
 }
 
+// Data locale "AAAA-MM-GG"
+function ymdKey(date) {
+    const d = new Date(date);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+// Filtro dei giorni per il riquadro Depositi e prelievi: periodo scelto, oppure anno e mese, oppure date a scelta.
+// Restituisce una funzione che dice se un giorno "AAAA-MM-GG" è dentro.
+function cashflowFilter(f, today) {
+    const t = new Date(today || getToday());
+    t.setHours(0, 0, 0, 0);
+    const shift = n => ymdKey(new Date(t.getFullYear(), t.getMonth(), t.getDate() + n));
+    const monday = -((t.getDay() + 6) % 7);
+    const between = (a, b) => d => (!a || d >= a) && (!b || d <= b);
+    if (f.period === "week") return between(shift(monday), shift(0));
+    if (f.period === "lastWeek") return between(shift(monday - 7), shift(monday - 1));
+    if (f.period === "7") return between(shift(-6), shift(0));
+    if (f.period === "30") return between(shift(-29), shift(0));
+    if (f.period === "custom") {
+        const [a, b] = [f.from || "", f.to || ""];
+        return a && b && a > b ? between(b, a) : between(a, b);
+    }
+    return d => (!f.year || d.slice(0, 4) === f.year) && (!f.month || d.slice(5, 7) === f.month);
+}
+
+// Quanto hai vinto e perso nei giorni scelti, dai resoconti (G/P di ogni resoconto, già al netto di depositi e prelievi)
+function periodResult(project, keep) {
+    const out = { won: 0, lost: 0, winDays: 0, lossDays: 0, evenDays: 0, result: 0 };
+    const byDay = {};
+    calculateProject(project).history.forEach(h => {
+        if (h.type !== "day" || h.dayDiff === null || h.dayDiff === undefined) return;
+        const d = ymdKey(h.date);
+        if (keep && !keep(d)) return;
+        byDay[d] = (byDay[d] || 0) + h.dayDiff;
+    });
+    Object.values(byDay).forEach(v => {
+        v = rl2(v);
+        if (v > 0) { out.won += v; out.winDays++; }
+        else if (v < 0) { out.lost -= v; out.lossDays++; }
+        else out.evenDays++;
+    });
+    out.won = rl2(out.won); out.lost = rl2(out.lost); out.result = rl2(out.won - out.lost);
+    return out;
+}
+
 function openCashflowModal() {
     const project = getProject(currentProjectId);
     if (!project) return;
-    const years = [...new Set(monthlyCashflow(project).map(r => r.month.slice(0, 4)))];
+    const years = [...new Set((project.movements || []).map(m => String(m.date || "").slice(0, 4)).filter(y => /^\d{4}$/.test(y)))].sort().reverse();
     const yearSel = document.getElementById("cashflowYear");
     const thisYear = String(getToday().getFullYear());
     yearSel.innerHTML = `<option value="">Tutti</option>` + years.map(y => `<option value="${y}">${y}</option>`).join("");
@@ -1957,6 +2030,10 @@ function openCashflowModal() {
     const monthSel = document.getElementById("cashflowMonth");
     monthSel.innerHTML = `<option value="">Tutti</option>` + CASHFLOW_MONTHS.map((n, i) => `<option value="${String(i + 1).padStart(2, "0")}">${n}</option>`).join("");
     monthSel.value = "";
+    document.getElementById("cashflowPeriod").value = "ym";
+    const to = getToday();
+    document.getElementById("cashflowTo").value = ymdKey(to);
+    document.getElementById("cashflowFrom").value = ymdKey(new Date(to.getFullYear(), to.getMonth(), 1));
     renderCashflow();
     document.getElementById("cashflowModal").classList.add("active");
 }
@@ -1965,9 +2042,25 @@ function renderCashflow() {
     const project = getProject(currentProjectId);
     const box = document.getElementById("cashflowTable");
     if (!project || !box) return;
-    const year = document.getElementById("cashflowYear").value;
-    const month = document.getElementById("cashflowMonth").value;
-    const rows = monthlyCashflow(project).filter(r => (!year || r.month.slice(0, 4) === year) && (!month || r.month.slice(5) === month));
+    const period = document.getElementById("cashflowPeriod").value;
+    document.querySelectorAll("#cashflowModal .cashflow-ym").forEach(el => { el.style.display = period === "ym" ? "" : "none"; });
+    document.querySelectorAll("#cashflowModal .cashflow-custom").forEach(el => { el.style.display = period === "custom" ? "" : "none"; });
+    const keep = cashflowFilter({
+        period,
+        year: document.getElementById("cashflowYear").value,
+        month: document.getElementById("cashflowMonth").value,
+        from: document.getElementById("cashflowFrom").value,
+        to: document.getElementById("cashflowTo").value
+    });
+    // Vinto e perso nel periodo
+    const pr = periodResult(project, keep);
+    const daysText = n => `${n} ${n === 1 ? "giorno" : "giorni"}`;
+    document.getElementById("cashflowResult").innerHTML = `<div class="cashflow-result">
+        <div class="guide-box"><div class="small">🟢 Vinto</div><strong class="green">${pr.won ? "+" : ""}${euro(pr.won)}</strong><div class="small">${daysText(pr.winDays)}</div></div>
+        <div class="guide-box"><div class="small">🔴 Perso</div><strong class="red">${pr.lost ? "-" : ""}${euro(pr.lost)}</strong><div class="small">${daysText(pr.lossDays)}</div></div>
+        <div class="guide-box"><div class="small">⚖️ Risultato</div><strong class="${pr.result > 0 ? "green" : pr.result < 0 ? "red" : ""}">${pr.result > 0 ? "+" : pr.result < 0 ? "-" : ""}${euro(Math.abs(pr.result))}</strong><div class="small">${pr.evenDays ? daysText(pr.evenDays) + " in pari" : "vinto − perso"}</div></div>
+    </div>`;
+    const rows = monthlyCashflow(project, keep);
     if (!rows.length) {
         box.innerHTML = `<div class="small" style="padding:12px 0;">Nessun deposito o prelievo in questo periodo.</div>`;
         return;
@@ -1981,7 +2074,7 @@ function renderCashflow() {
         <tbody>${rows.map(r => `<tr><td>${CASHFLOW_MONTHS[Number(r.month.slice(5)) - 1]} ${r.month.slice(0, 4)}</td>${cell(r.deposits, "red")}${cell(r.withdrawals, "green")}${netCell(r.net)}</tr>`).join("")}</tbody>
         ${rows.length > 1 ? `<tfoot><tr><td>Totale</td>${cell(rl2(tot.deposits), "red")}${cell(rl2(tot.withdrawals), "green")}${netCell(net)}</tr></tfoot>` : ""}
     </table>
-    <div class="small" style="margin-top:10px;">Netto = prelievi meno depositi. I saldi trasferiti da un altro progetto (🔁) non contano come depositi.</div>`;
+    <div class="small" style="margin-top:10px;">Vinto e perso vengono dai resoconti giornalieri. Netto = prelievi meno depositi. I saldi trasferiti da un altro progetto (🔁) non contano come depositi.</div>`;
 }
 
 function closeCashflowModal() { document.getElementById("cashflowModal").classList.remove("active"); }
