@@ -360,6 +360,10 @@ h2 {
 }
 .transfer-check input { width: auto; margin: 2px 0 0; }
 .badge.transfer { background: rgba(79,140,255,.15); color: #9ec0ff; margin-left: 4px; }
+.operator-pick { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 2px; }
+.operator-pick button { padding: 8px; font-size: 13px; margin: 0; }
+.operator-pick button.active { border-color: var(--accent); background: rgba(79,140,255,.2); color: var(--text); font-weight: 700; }
+.badge.operator { background: rgba(148,163,184,.15); color: var(--text); margin-left: 4px; }
 
 /* LAYOUT CONSOLE STABILE */
 .detail-grid {
@@ -1019,6 +1023,15 @@ canvas { width: 100%; height: 100%; display: block; }
                     <option value="custom">📅 Date a scelta</option>
                 </select>
             </div>
+            <div class="cashflow-wide">
+                <label for="cashflowOperator">Operatore</label>
+                <select id="cashflowOperator" class="field-select" onchange="renderCashflow()">
+                    <option value="">Tutti</option>
+                    <option value="betfair">Betfair</option>
+                    <option value="betflag">Betflag</option>
+                    <option value="none">Non indicato</option>
+                </select>
+            </div>
             <div class="cashflow-ym">
                 <label for="cashflowYear">Anno</label>
                 <select id="cashflowYear" class="field-select" onchange="renderCashflow()"></select>
@@ -1165,6 +1178,7 @@ canvas { width: 100%; height: 100%; display: block; }
                     </div>
                 </div>
             </div>
+            <div id="editMovementOperatorBlock" style="margin-bottom:10px;"></div>
             <div id="editMovementPreview" class="movement-preview"></div>
             <p class="small" style="margin-bottom: 12px;">Saldi, tabella di marcia e statistiche si ricalcolano da soli.</p>
             <button class="primary" style="width:100%;" onclick="saveEditedMovement()">💾 Salva modifiche</button>
@@ -1949,17 +1963,43 @@ function openStatsModal() {
     popolaStatisticheProgetto(project);
     document.getElementById("statsModal").classList.add("active");
 }
+// ===== OPERATORE DI DEPOSITI E PRELIEVI (Betfair / Betflag) =====
+const OPERATORS = { betfair: "Betfair", betflag: "Betflag" };
+const LAST_OPERATOR_KEY = "andrea_suite_last_operator";
+function movementOperator(m) { return m && OPERATORS[m.operator] ? m.operator : ""; }
+function lastOperator() {
+    try { const v = localStorage.getItem(LAST_OPERATOR_KEY); return OPERATORS[v] ? v : "betfair"; } catch (e) { return "betfair"; }
+}
+function rememberOperator(op) { try { if (OPERATORS[op]) localStorage.setItem(LAST_OPERATOR_KEY, op); } catch (e) {} }
+// Due pulsanti Betfair / Betflag; il valore scelto sta nell'input nascosto <prefix>Operator
+function operatorPickHtml(prefix, value) {
+    return `<input type="hidden" id="${prefix}Operator" value="${OPERATORS[value] ? value : ""}">
+        <div class="operator-pick" id="${prefix}OperatorPick">${Object.keys(OPERATORS).map(op =>
+            `<button type="button" class="secondary${op === value ? " active" : ""}" data-op="${op}" onclick="pickOperator('${prefix}', '${op}')">${OPERATORS[op]}</button>`).join("")}</div>`;
+}
+function pickOperator(prefix, op) {
+    const input = document.getElementById(prefix + "Operator");
+    if (input) input.value = op;
+    document.querySelectorAll(`#${prefix}OperatorPick button`).forEach(b => b.classList.toggle("active", b.dataset.op === op));
+}
+function readOperator(prefix) {
+    const input = document.getElementById(prefix + "Operator");
+    return input && OPERATORS[input.value] ? input.value : "";
+}
+
 const CASHFLOW_MONTHS = ["Gennaio", "Febbraio", "Marzo", "Aprile", "Maggio", "Giugno", "Luglio", "Agosto", "Settembre", "Ottobre", "Novembre", "Dicembre"];
 
 // Depositi e prelievi del progetto raggruppati per mese ("AAAA-MM"), dal più recente.
 // I depositi trasferiti da un altro progetto non sono soldi nuovi: restano fuori, come nella Tasca Netta.
 // keep (facoltativo) sceglie i giorni da contare, ricevendo la data "AAAA-MM-GG".
-function monthlyCashflow(project, keep) {
+// operator (facoltativo): "betfair", "betflag", oppure "none" per i movimenti senza operatore.
+function monthlyCashflow(project, keep, operator) {
     const byMonth = {};
     (project.movements || []).forEach(m => {
         const key = String(m.date || "").slice(0, 7);
         if (!/^\d{4}-\d{2}$/.test(key)) return;
         if (keep && !keep(String(m.date).slice(0, 10))) return;
+        if (operator && movementOperator(m) !== (operator === "none" ? "" : operator)) return;
         let dep = 0, wit = 0;
         if (m.type === "deposit" && !m.transfer) dep = Number(m.amount) || 0;
         else if (m.type === "withdraw") wit = Number(m.amount) || 0;
@@ -2031,6 +2071,7 @@ function openCashflowModal() {
     monthSel.innerHTML = `<option value="">Tutti</option>` + CASHFLOW_MONTHS.map((n, i) => `<option value="${String(i + 1).padStart(2, "0")}">${n}</option>`).join("");
     monthSel.value = "";
     document.getElementById("cashflowPeriod").value = "ym";
+    document.getElementById("cashflowOperator").value = "";
     const to = getToday();
     document.getElementById("cashflowTo").value = ymdKey(to);
     document.getElementById("cashflowFrom").value = ymdKey(new Date(to.getFullYear(), to.getMonth(), 1));
@@ -2060,10 +2101,25 @@ function renderCashflow() {
         <div class="guide-box"><div class="small">🔴 Perso</div><strong class="red">${pr.lost ? "-" : ""}${euro(pr.lost)}</strong><div class="small">${daysText(pr.lossDays)}</div></div>
         <div class="guide-box"><div class="small">⚖️ Risultato</div><strong class="${pr.result > 0 ? "green" : pr.result < 0 ? "red" : ""}">${pr.result > 0 ? "+" : pr.result < 0 ? "-" : ""}${euro(Math.abs(pr.result))}</strong><div class="small">${pr.evenDays ? daysText(pr.evenDays) + " in pari" : "vinto − perso"}</div></div>
     </div>`;
-    const rows = monthlyCashflow(project, keep);
+    const operator = document.getElementById("cashflowOperator").value;
+    const rows = monthlyCashflow(project, keep, operator);
     if (!rows.length) {
-        box.innerHTML = `<div class="small" style="padding:12px 0;">Nessun deposito o prelievo in questo periodo.</div>`;
+        box.innerHTML = `<div class="small" style="padding:12px 0;">Nessun deposito o prelievo in questo periodo${operator ? " per questo operatore" : ""}.</div>`;
         return;
+    }
+    // Con "Tutti": netto di ogni operatore e quanti movimenti non hanno l'operatore
+    let split = "";
+    if (!operator) {
+        const netOf = op => rl2(monthlyCashflow(project, keep, op).reduce((t, r) => t + r.net, 0));
+        const signed = v => `<strong class="${v > 0 ? "green" : v < 0 ? "red" : ""}">${v > 0 ? "+" : v < 0 ? "-" : ""}${euro(Math.abs(v))}</strong>`;
+        const parts = Object.keys(OPERATORS).filter(op => monthlyCashflow(project, keep, op).length).map(op => `${OPERATORS[op]} ${signed(netOf(op))}`);
+        const missing = monthlyCashflow(project, keep, "none").length ? (project.movements || []).filter(m => {
+            if (movementOperator(m) || !keep(String(m.date || "").slice(0, 10))) return false;
+            return (m.type === "deposit" && !m.transfer) || m.type === "withdraw" || (m.type === "day" && (Number(m.deposit) || Number(m.withdraw)));
+        }).length : 0;
+        if (missing) parts.push(`senza operatore ${signed(netOf("none"))}`);
+        if (parts.length) split = `<div class="small" style="margin-top:10px;">Netto per operatore: ${parts.join(" · ")}</div>`;
+        if (missing) split += `<div class="small" style="margin-top:4px;">${missing} ${missing === 1 ? "movimento non ha" : "movimenti non hanno"} l'operatore: puoi indicarlo con ✏️ nello Storico movimenti.</div>`;
     }
     const cell = (v, cls) => v ? `<td class="${cls}">${euro(v)}</td>` : `<td class="zero">–</td>`;
     const tot = rows.reduce((t, r) => ({ deposits: t.deposits + r.deposits, withdrawals: t.withdrawals + r.withdrawals }), { deposits: 0, withdrawals: 0 });
@@ -2073,8 +2129,8 @@ function renderCashflow() {
         <thead><tr><th>Mese</th><th>📥 Depositi</th><th>📤 Prelievi</th><th>Netto</th></tr></thead>
         <tbody>${rows.map(r => `<tr><td>${CASHFLOW_MONTHS[Number(r.month.slice(5)) - 1]} ${r.month.slice(0, 4)}</td>${cell(r.deposits, "red")}${cell(r.withdrawals, "green")}${netCell(r.net)}</tr>`).join("")}</tbody>
         ${rows.length > 1 ? `<tfoot><tr><td>Totale</td>${cell(rl2(tot.deposits), "red")}${cell(rl2(tot.withdrawals), "green")}${netCell(net)}</tr></tfoot>` : ""}
-    </table>
-    <div class="small" style="margin-top:10px;">Vinto e perso vengono dai resoconti giornalieri. Netto = prelievi meno depositi. I saldi trasferiti da un altro progetto (🔁) non contano come depositi.</div>`;
+    </table>${split}
+    <div class="small" style="margin-top:10px;">Vinto e perso vengono dai resoconti giornalieri (tutti gli operatori). Netto = prelievi meno depositi. I saldi trasferiti da un altro progetto (🔁) non contano come depositi.</div>`;
 }
 
 function closeCashflowModal() { document.getElementById("cashflowModal").classList.remove("active"); }
@@ -4738,6 +4794,10 @@ function showOperationForm(type) {
                             <input id="operationDayDeposit" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0" style="margin-top:2px; margin-bottom:0; padding:8px;">
                         </div>
                     </div>
+                    <div>
+                        <label>Operatore di prelievi e depositi</label>
+                        ${operatorPickHtml("operation", lastOperator())}
+                    </div>
                 </div>
                 <div style="display: flex; gap: 6px;">
                     <button class="primary" style="flex:1; padding:8px; font-size:13px;" onclick="saveOperation('${type}')">💾 Salva</button>
@@ -4783,6 +4843,10 @@ function showOperationForm(type) {
                 <div>
                     <label>${label}</label>
                     <input id="${inputId}" type="number" step="0.01" min="0" inputmode="decimal" placeholder="${placeholder}" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                </div>
+                <div>
+                    <label>Operatore</label>
+                    ${operatorPickHtml("operation", lastOperator())}
                 </div>
                 ${type === "deposit" && !hasFirstDeposit ? `
                 <label class="transfer-check">
@@ -4852,6 +4916,8 @@ function saveOperation(type) {
         const wit = Number(inputW) || 0;
 
         movement = { id: Date.now(), type: "day", balance: Number(inputBal), deposit: dep, withdraw: wit, date: finalDate };
+        const op = readOperator("operation");
+        if ((dep || wit) && op) { movement.operator = op; rememberOperator(op); }
         
     } else {
         const input = document.getElementById("operationAmount");
@@ -4867,6 +4933,8 @@ function saveOperation(type) {
         movement = { id: Date.now(), type, amount, date: finalDate };
         const transferBox = document.getElementById("operationTransfer");
         if (type === "deposit" && transferBox && transferBox.checked) movement.transfer = true;
+        const op = readOperator("operation");
+        if (op) { movement.operator = op; rememberOperator(op); }
     }
 
     project.movements.push(movement);
@@ -4892,7 +4960,7 @@ function deleteMovement(id) {
 
 // ===== MODIFICA MOVIMENTO =====
 // Corregge un movimento dello storico tenendo lo stesso id (così la sincronizzazione lo riconosce).
-// values: { date, amount, transfer } per depositi/prelievi, { date, balance, deposit, withdraw } per i resoconti.
+// values: { date, amount, transfer, operator } per depositi/prelievi, { date, balance, deposit, withdraw, operator } per i resoconti.
 // Restituisce un messaggio d'errore, oppure "" se la modifica è stata applicata a project.
 function applyMovementEdit(project, id, values) {
     const movements = Array.isArray(project.movements) ? project.movements : [];
@@ -4920,6 +4988,9 @@ function applyMovementEdit(project, id, values) {
             else delete edited.transfer;
         }
     }
+
+    if (OPERATORS[values.operator]) edited.operator = values.operator;
+    if (old.type === "day" && !edited.deposit && !edited.withdraw) delete edited.operator;
 
     const trial = { ...project, movements: movements.map((m, i) => i === index ? edited : m) };
     const stats = calculateProject(trial);
@@ -4999,6 +5070,7 @@ function openEditMovement(id) {
     document.getElementById("editMovementDayDeposit").value = isDay && movement.deposit ? movement.deposit : "";
     document.getElementById("editMovementCalc").value = "";
     document.getElementById("editMovementCalcLog").innerHTML = "";
+    document.getElementById("editMovementOperatorBlock").innerHTML = `<label>${isDay ? "Operatore di prelievi e depositi" : "Operatore"}</label>${operatorPickHtml("editMovement", movementOperator(movement))}`;
     updateMovementPreview();
     document.getElementById("editMovementModal").classList.add("active");
 }
@@ -5012,7 +5084,8 @@ function readEditMovementForm(movement) {
         transfer: document.getElementById("editMovementTransferBlock").style.display !== "none" && document.getElementById("editMovementTransfer").checked,
         balance: document.getElementById("editMovementBalance").value,
         deposit: document.getElementById("editMovementDayDeposit").value,
-        withdraw: document.getElementById("editMovementDayWithdraw").value
+        withdraw: document.getElementById("editMovementDayWithdraw").value,
+        operator: readOperator("editMovement")
     };
 }
 
@@ -5346,13 +5419,14 @@ function renderHistory(project, stats) {
     container.innerHTML = movements.map(movement => {
         let badge = "", value = "";
         const item = historyMap[movement.id];
+        const operatorBadge = movementOperator(movement) ? `<span class="badge operator">${OPERATORS[movement.operator]}</span>` : "";
 
         if (movement.type === "deposit") {
-            badge = `<span class="badge deposit">📥 Deposito</span>${movement.transfer ? `<span class="badge transfer">🔁 Trasferito</span>` : ""}`;
+            badge = `<span class="badge deposit">📥 Deposito</span>${movement.transfer ? `<span class="badge transfer">🔁 Trasferito</span>` : ""}${operatorBadge}`;
             value = `<strong class="green">+${euro(movement.amount)}</strong>`;
         }
         if (movement.type === "withdraw") {
-            badge = `<span class="badge withdraw">📤 Prelievo</span>`;
+            badge = `<span class="badge withdraw">📤 Prelievo</span>${operatorBadge}`;
             value = `<strong class="orange">-${euro(movement.amount)}</strong>`;
         }
         if (movement.type === "day") {
@@ -5362,7 +5436,7 @@ function renderHistory(project, stats) {
             if (dep > 0) extraBadges += ` <span class="badge deposit" style="margin-left:4px;">📥 +${euro(dep)}</span>`;
             if (wit > 0) extraBadges += ` <span class="badge withdraw" style="margin-left:4px;">📤 -${euro(wit)}</span>`;
             
-            badge = `<span class="badge day">📅 Resoconto</span>${extraBadges}`;
+            badge = `<span class="badge day">📅 Resoconto</span>${extraBadges}${(dep > 0 || wit > 0) ? operatorBadge : ""}`;
             
             const diff = (item && item.dayDiff !== null && item.dayDiff !== undefined) ? item.dayDiff : 0;
             const diffSign = diff > 0 ? "+" : "";
