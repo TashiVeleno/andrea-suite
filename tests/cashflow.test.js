@@ -54,3 +54,30 @@ test("periodResult: vinto e perso dai resoconti nel periodo", () => {
     const all = app.periodResult(project);
     assert.deepEqual(JSON.parse(JSON.stringify(all)), { won: 80, lost: 40, winDays: 3, lossDays: 2, evenDays: 0, result: 40 });
 });
+
+test("monthlyCashflow: filtro per operatore (Betfair, Betflag, non indicato)", () => {
+    const project = { movements: [
+        { id: 1, type: "deposit", amount: 500, operator: "betfair", date: "2026-12-18T20:12:00" },
+        { id: 2, type: "withdraw", amount: 65, operator: "betfair", date: "2026-12-18T22:59:00" },
+        { id: 3, type: "deposit", amount: 10, operator: "betflag", date: "2026-12-05T20:01:00" },
+        { id: 4, type: "day", balance: 300, deposit: 0, withdraw: 69, operator: "betflag", date: "2026-12-18T23:11:00" },
+        { id: 5, type: "withdraw", amount: 10, date: "2026-12-02T10:37:00" },
+        { id: 6, type: "deposit", amount: 7, operator: "snai", date: "2026-12-02T10:00:00" }
+    ] };
+    const plain = rows => JSON.parse(JSON.stringify(rows));
+    assert.deepEqual(plain(app.monthlyCashflow(project, null, "betfair")), [{ month: "2026-12", deposits: 500, withdrawals: 65, net: -435 }]);
+    assert.deepEqual(plain(app.monthlyCashflow(project, null, "betflag")), [{ month: "2026-12", deposits: 10, withdrawals: 69, net: 59 }]);
+    assert.deepEqual(plain(app.monthlyCashflow(project, null, "none")), [{ month: "2026-12", deposits: 7, withdrawals: 10, net: 3 }]);
+    assert.deepEqual(plain(app.monthlyCashflow(project)), [{ month: "2026-12", deposits: 517, withdrawals: 144, net: -373 }]);
+});
+
+test("applyMovementEdit: cambia l'operatore e lo toglie dai resoconti senza depositi o prelievi", () => {
+    const project = { capital: 100, createdAt: "2026-12-01T09:00:00", goal: 100, endDate: "2027-12-01", movements: [
+        { id: 1, type: "deposit", amount: 100, date: "2026-12-01T09:00:00" },
+        { id: 2, type: "day", balance: 90, deposit: 0, withdraw: 10, operator: "betfair", date: "2026-12-02T20:00:00" }
+    ] };
+    assert.equal(app.applyMovementEdit(project, 1, { date: "2026-12-01T09:00:00", amount: 100, operator: "betflag" }), "");
+    assert.equal(project.movements[0].operator, "betflag");
+    assert.equal(app.applyMovementEdit(project, 2, { date: "2026-12-02T20:00:00", balance: 90, deposit: 0, withdraw: 0, operator: "betfair" }), "");
+    assert.equal(project.movements[1].operator, undefined);
+});
