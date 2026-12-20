@@ -563,6 +563,12 @@ h2 {
 .calc-log { margin-top: 6px; font-size: 12px; min-height: 0; }
 .movement-preview { margin-bottom: 12px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,.04); font-size: 13px; line-height: 1.6; }
 .movement-preview:empty { display: none; }
+.work-hours-box:empty { display: none; }
+.work-hours-box { font-size: 12px; line-height: 1.5; }
+.work-hours { padding: 8px 10px; border-radius: 10px; font-size: 12px; line-height: 1.5; background: rgba(255,255,255,.04); }
+.work-hours.gain strong { color: var(--green, #22c55e); }
+.work-hours.loss strong { color: var(--red, #ef4444); }
+.link-btn { background: none; border: none; padding: 0; color: var(--accent); font-size: 12px; cursor: pointer; text-decoration: underline; width: auto; box-shadow: none; }
 
 input {
     width: 100%;
@@ -1186,6 +1192,23 @@ canvas { width: 100%; height: 100%; display: block; }
     </div>
 </div>
 
+<!-- MODALE PAGA ORARIA (⏱️ vinto e perso in ore di lavoro) -->
+<div class="modal-overlay" id="hourlyWageModal" onclick="if (event.target.id === 'hourlyWageModal') closeHourlyWageModal()">
+    <div class="modal-content" style="max-width: 420px;">
+        <div class="modal-header">
+            <h3>⏱️ Quanto vale un'ora del tuo lavoro</h3>
+            <button class="modal-close-btn" onclick="closeHourlyWageModal()">✕</button>
+        </div>
+        <div class="card form-card" style="box-shadow:none; padding:0; background:transparent; border:none;">
+            <p class="small" style="margin-bottom: 12px;">Scrivi quanto ti resta <strong>netto</strong> in tasca per un'ora di lavoro (netto della busta paga diviso le ore lavorate). Così ogni resoconto ti dice quante ore di lavoro hai guadagnato o perso. Vale per tutti i progetti; aggiornalo quando cambia.</p>
+            <label>Paga oraria netta (€ l'ora)</label>
+            <input id="hourlyWageInput" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Es. 11,50" onkeydown="if (event.key === 'Enter') saveHourlyWage(false)">
+            <button class="primary" style="width:100%; margin-top: 10px;" onclick="saveHourlyWage(false)">💾 Salva</button>
+            <button class="secondary" id="hourlyWageRemove" style="width:100%; margin-top: 8px;" onclick="saveHourlyWage(true)">Non mostrare più le ore</button>
+        </div>
+    </div>
+</div>
+
 <!-- MODALE BILANCIO VITA REALE -->
 <div class="modal-overlay" id="realLifeModal" onclick="closeRealLifeModalOnOverlay(event)">
     <div class="modal-content" style="max-width: 480px;">
@@ -1706,7 +1729,9 @@ function normalizeRealLife(r) {
         manualWithdrawals: round2(r.manualWithdrawals ?? r.withdrawals),
         deletedDeposits: round2(r.deletedDeposits),
         deletedWithdrawals: round2(r.deletedWithdrawals),
-        manualLog: normalizeManualLog(r.manualLog)
+        manualLog: normalizeManualLog(r.manualLog),
+        // ⏱️ paga oraria netta, per leggere vinto/perso in ore di lavoro (c'è solo dopo averla impostata)
+        ...(r.hourlyWageAt ? { hourlyWage: Math.max(0, round2(r.hourlyWage)), hourlyWageAt: String(r.hourlyWageAt) } : {})
     };
 }
 
@@ -1723,7 +1748,7 @@ let localRealLife = readLocalRealLife();
 
 // Il bilancio va scritto nel cloud solo quando è "noto": arrivato dal cloud, salvato da te,
 // oppure con valori locali da caricare. Così un dispositivo vuoto non azzera quelli di un altro.
-let realLifeReady = ["manualDeposits", "manualWithdrawals", "deletedDeposits", "deletedWithdrawals"].some(k => localRealLife[k] !== 0) || localRealLife.manualLog.length > 0;
+let realLifeReady = ["manualDeposits", "manualWithdrawals", "deletedDeposits", "deletedWithdrawals"].some(k => localRealLife[k] !== 0) || localRealLife.manualLog.length > 0 || !!localRealLife.hourlyWageAt;
 
 try {
     const app = initializeApp(firebaseConfig);
@@ -2435,6 +2460,12 @@ function mergeRealLife(base, local, remote) {
         else merged[k] = Math.round((l + r - b) * 100) / 100;
     });
     merged.manualLog = mergeById(base.manualLog, local.manualLog, remote.manualLog);
+    // ⏱️ paga oraria: non si somma, vale l'ultima impostata (su qualsiasi dispositivo)
+    const newer = String(remote.hourlyWageAt || "") > String(local.hourlyWageAt || "") ? remote : local;
+    if (newer.hourlyWageAt) {
+        merged.hourlyWage = Number(newer.hourlyWage) || 0;
+        merged.hourlyWageAt = newer.hourlyWageAt;
+    }
     return merged;
 }
 
@@ -2477,6 +2508,11 @@ function parseBackup(text) {
         realLife[k] = v;
     });
     realLife.manualLog = normalizeManualLog(rl.manualLog);
+    if (typeof rl.hourlyWageAt === "string" && rl.hourlyWageAt) {
+        const wage = Number(rl.hourlyWage);
+        realLife.hourlyWage = isFinite(wage) && wage > 0 ? wage : 0;
+        realLife.hourlyWageAt = rl.hourlyWageAt;
+    }
 
     const projects = data.projects.map(p => ({ ...p, movements: Array.isArray(p.movements) ? p.movements : [] }));
     return { projects, realLife, exportedAt: data.exportedAt || null };
@@ -2526,9 +2562,123 @@ function euro(value) {
 
 // Incasso di oggi: quanto è cambiato il risultato con i resoconti di oggi rispetto al saldo di ieri (null se oggi non c'è resoconto)
 function todayResult(stats) {
-    const today = dayKey(getToday());
-    const days = stats.history.filter(h => h.type === "day" && h.dayDiff !== null && dayKey(h.date) === today);
+    return dayResultOn(stats, dayKey(getToday()));
+}
+
+// Vinto/perso di un giorno (somma dei resoconti di quel giorno), null se quel giorno non c'è resoconto
+function dayResultOn(stats, key) {
+    const days = stats.history.filter(h => h.type === "day" && h.dayDiff !== null && dayKey(h.date) === key);
     return days.length ? days.reduce((t, h) => t + h.dayDiff, 0) : null;
+}
+
+// ===== ⏱️ VINTO E PERSO IN ORE DI LAVORO =====
+// La paga oraria netta sta nel Bilancio Vita Reale salvato (vale per tutti i progetti), ma lì non si vede.
+function getHourlyWage() {
+    const wage = Number((getRealLife() || {}).hourlyWage);
+    return isFinite(wage) && wage > 0 ? wage : 0;
+}
+
+// Quante ore di lavoro valgono questi soldi, in parole: "45 minuti", "1 ora e mezza", "3 ore". null se non si può dire.
+function workHoursLabel(amount, wage) {
+    amount = Math.abs(Number(amount) || 0);
+    wage = Number(wage) || 0;
+    if (!(amount > 0) || !(wage > 0)) return null;
+    const minutes = amount / wage * 60;
+    if (minutes < 52.5) {
+        const m = Math.max(5, Math.round(minutes / 5) * 5);
+        return `${m} minuti`;
+    }
+    const quarters = Math.round(minutes / 15);
+    const h = Math.floor(quarters / 4), q = quarters % 4;
+    let label = h === 1 ? "1 ora" : `${h} ore`;
+    if (q === 1) label += " e un quarto";
+    else if (q === 2) label += " e mezza";
+    else if (q === 3) label += " e tre quarti";
+    const days = Math.floor(minutes / 60 / 8);
+    if (days >= 1) label += ` (${days === 1 ? "più di una giornata" : `più di ${days} giornate`} di lavoro)`;
+    return label;
+}
+
+// La frase sotto il resoconto. Spinge a fermarsi, mai a rigiocare.
+function workHoursSentence(amount, wage, isToday) {
+    const label = workHoursLabel(amount, wage);
+    if (!label) return null;
+    const when = isToday ? "Oggi" : "Quel giorno";
+    const fullDay = label.includes("giornat");
+    const unit = fullDay ? "" : " di lavoro";
+    if (amount > 0) {
+        return { tone: "gain", text: `⏱️ ${when} hai guadagnato ${label}${unit}.`, hint: isToday ? "Sono soldi veri: puoi chiudere qui e tenerli." : "" };
+    }
+    return { tone: "loss", text: `⏱️ ${when} hai perso ${label}${unit}.`, hint: isToday ? "Fermati qui: non si recupera oggi, domani è un altro giorno." : "" };
+}
+
+function workHoursHtml(amount, isToday) {
+    const wage = getHourlyWage();
+    if (!wage) {
+        return `<button type="button" class="link-btn work-hours-set" onclick="openHourlyWageModal()">⏱️ Vuoi vederlo in ore di lavoro? Imposta la tua paga oraria</button>`;
+    }
+    const s = workHoursSentence(amount, wage, isToday);
+    if (!s) return "";
+    return `<div class="work-hours ${s.tone}"><strong>${s.text}</strong>${s.hint ? ` ${s.hint}` : ""} <button type="button" class="link-btn" title="Cambia la paga oraria (${euro(wage)} l'ora)" onclick="openHourlyWageModal()">✏️</button></div>`;
+}
+
+// Resoconto nuovo, prima di salvarlo: vinto/perso di quel giorno compreso questo resoconto
+function previewNewDayReport(project, values) {
+    const balance = Number(values.balance);
+    if (values.balance === "" || values.balance === null || values.balance === undefined || !isFinite(balance) || balance < 0) return null;
+    const date = values.date ? new Date(values.date) : getToday();
+    if (isNaN(date)) return null;
+    const trial = JSON.parse(JSON.stringify(project));
+    trial.movements = Array.isArray(trial.movements) ? trial.movements : [];
+    trial.movements.push({ id: "__preview__", type: "day", balance, deposit: Number(values.deposit) || 0, withdraw: Number(values.withdraw) || 0, date: date.toISOString() });
+    const stats = calculateProject(trial);
+    const key = dayKey(date);
+    return { dayTotal: dayResultOn(stats, key), isToday: key === dayKey(getToday()) };
+}
+
+function updateOperationWorkHours() {
+    const box = document.getElementById("operationWorkHours");
+    const project = getProject(currentProjectId);
+    if (!box || !project) return;
+    const pv = previewNewDayReport(project, {
+        balance: document.getElementById("operationBalance").value,
+        deposit: document.getElementById("operationDayDeposit").value,
+        withdraw: document.getElementById("operationDayWithdraw").value,
+        date: document.getElementById("operationDate").value
+    });
+    box.innerHTML = pv && pv.dayTotal !== null ? workHoursHtml(pv.dayTotal, pv.isToday) : "";
+}
+
+let keepOperationForm = false;
+
+function openHourlyWageModal() {
+    const wage = getHourlyWage();
+    document.getElementById("hourlyWageInput").value = wage ? wage : "";
+    document.getElementById("hourlyWageRemove").style.display = wage ? "" : "none";
+    document.getElementById("hourlyWageModal").classList.add("active");
+    setTimeout(() => document.getElementById("hourlyWageInput").focus(), 50);
+}
+
+function closeHourlyWageModal() {
+    document.getElementById("hourlyWageModal").classList.remove("active");
+    // torna al resoconto che stavi scrivendo, così non si chiude
+    const calc = document.getElementById("operationCalc");
+    if (calc) calc.focus();
+}
+
+function saveHourlyWage(remove) {
+    const raw = String(document.getElementById("hourlyWageInput").value).replace(",", ".");
+    const wage = remove ? 0 : Math.round(Number(raw) * 100) / 100;
+    if (!remove && !(wage > 0)) { alert("Scrivi quanto prendi netto in un'ora, per esempio 11,50."); return; }
+    keepOperationForm = true;
+    try {
+        window.saveRealLife({ ...getRealLife(), hourlyWage: wage, hourlyWageAt: new Date().toISOString() });
+    } finally {
+        keepOperationForm = false;
+    }
+    closeHourlyWageModal();
+    updateOperationWorkHours();
+    updateMovementPreview();
 }
 
 // La riga in fondo a Situazione attuale mostra, a scelta, la posizione sul piano (predefinita) o l'incasso di oggi
@@ -4768,11 +4918,11 @@ function showOperationForm(type) {
                 <div style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">
                     <div>
                         <label>Data e Ora</label>
-                        <input id="operationDate" type="datetime-local" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                        <input id="operationDate" type="datetime-local" onchange="updateOperationWorkHours()" style="margin-top:2px; margin-bottom:0; padding:8px;">
                     </div>
                     <div>
                         <label>Saldo attuale (€) *</label>
-                        <input id="operationBalance" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Es. 250" onfocus="this.select()" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                        <input id="operationBalance" type="number" step="0.01" min="0" inputmode="decimal" placeholder="Es. 250" onfocus="this.select()" oninput="updateOperationWorkHours()" style="margin-top:2px; margin-bottom:0; padding:8px;">
                         <div class="small" id="operationBalanceHint" style="margin-top:2px; font-size:11px;"></div>
                     </div>
                     <div class="calc-box" style="margin:0;">
@@ -4787,13 +4937,14 @@ function showOperationForm(type) {
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                         <div>
                             <label>Prelievi (€)</label>
-                            <input id="operationDayWithdraw" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                            <input id="operationDayWithdraw" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0" oninput="updateOperationWorkHours()" style="margin-top:2px; margin-bottom:0; padding:8px;">
                         </div>
                         <div>
                             <label>Depositi (€)</label>
-                            <input id="operationDayDeposit" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0" style="margin-top:2px; margin-bottom:0; padding:8px;">
+                            <input id="operationDayDeposit" type="number" step="0.01" min="0" inputmode="decimal" placeholder="0" oninput="updateOperationWorkHours()" style="margin-top:2px; margin-bottom:0; padding:8px;">
                         </div>
                     </div>
+                    <div id="operationWorkHours" class="work-hours-box"></div>
                     <div>
                         <label>Operatore di prelievi e depositi</label>
                         ${operatorPickHtml("operation", lastOperator())}
@@ -4814,6 +4965,7 @@ function showOperationForm(type) {
             document.getElementById("operationBalance").value = startBalance;
             document.getElementById("operationBalanceHint").textContent = "Parte dall'ultimo saldo registrato (" + euro(startBalance) + "): aggiungi vincite e perdite qui sotto.";
         }
+        updateOperationWorkHours();
         
         setTimeout(() => { 
             // con il saldo già pronto si parte dalla calcolatrice, altrimenti dal saldo
@@ -5027,6 +5179,7 @@ function previewMovementEdit(project, id, values) {
         dayDiff: item ? item.dayDiff : null,
         balanceAfter: item ? item.balanceAfter : 0,
         isToday: item ? dayKey(item.date) === dayKey(getToday()) : false,
+        dayTotal: item ? dayResultOn(stats, dayKey(item.date)) : null,
         todayPL: mm.todayPL,
         roadmapDifference: stats.roadmapDifference,
         stop: alarms.filter(a => a.level === "red").map(a => a.title),
@@ -5106,7 +5259,8 @@ function applyMovementCalc(sign, form) {
     log.innerHTML += `<div>${euro(before)} <strong class="${delta > 0 ? "green" : "red"}">${delta > 0 ? "+" : "−"}${euro(Math.abs(delta))}</strong> = <strong>${euro(after)}</strong></div>`;
     input.value = "";
     input.focus();
-    if (!isNew) updateMovementPreview();
+    if (isNew) updateOperationWorkHours();
+    else updateMovementPreview();
 }
 
 // Anteprima dal vivo: come va la giornata e se è il caso di fermarsi, prima di salvare
@@ -5126,6 +5280,8 @@ function updateMovementPreview() {
     lines.push(`🗺️ Piano: ${diff >= 0 ? `<strong class="green">avanti di ${euro(diff)}</strong>` : `<strong class="orange">indietro di ${euro(-diff)}</strong>`}`);
     if (pv.stop.length) lines.push(`<strong class="red">🛑 Fermati: ${pv.stop.join(", ")}</strong>`);
     else if (pv.ahead) lines.push(`<strong class="blue">🏖️ Sei avanti sul piano: puoi staccare</strong>`);
+    const hours = pv.dayTotal !== null ? workHoursHtml(pv.dayTotal, pv.isToday) : "";
+    if (hours) lines.push(hours);
     box.innerHTML = lines.map(l => `<div>${l}</div>`).join("");
 }
 
@@ -5194,7 +5350,9 @@ function renderProjectDetail() {
         strong.textContent = value === null ? "—" : (value > 0 ? "+" : "") + euro(value);
         document.getElementById("detailTodayLabel").textContent = showPlan ? "🗺️ Sul piano:" : "📅 Incasso del giorno:";
         const days = Math.round(Math.abs(stats.daysDifference));
-        document.getElementById("detailTodayExtra").textContent = !showPlan || days < 1 ? ""
+        const wageLabel = !showPlan && value !== null ? workHoursLabel(value, getHourlyWage()) : null;
+        document.getElementById("detailTodayExtra").textContent = !showPlan ? (wageLabel ? ` · ⏱️ ${wageLabel.replace(/ \(.*\)$/, "")} di lavoro` : "")
+            : days < 1 ? ""
             : ` · ${days} ${days === 1 ? "giorno" : "giorni"} ${stats.daysDifference > 0 ? "avanti" : "indietro"}`;
         strong.className = value > 0 ? "green" : value < 0 ? "red" : "";
         document.getElementById("detailTodayEdit").style.display = isClosed ? "none" : "";
@@ -5320,7 +5478,7 @@ function renderProjectDetail() {
     // se stai scrivendo in un modulo (deposito, prelievo, resoconto) non lo chiudere sotto le dita
     const typing = document.activeElement && document.activeElement.tagName === "INPUT"
         && document.getElementById("operationInnerContainer").contains(document.activeElement);
-    if (!typing) resetOperationCard();
+    if (!typing && !keepOperationForm) resetOperationCard();
     renderHistory(project, stats);
     setTimeout(() => { drawProjectChart(project, stats); }, 50);
 }
